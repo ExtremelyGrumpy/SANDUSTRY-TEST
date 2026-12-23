@@ -23,7 +23,7 @@ canvas{flex:1;width:100%;min-height:0;image-rendering:pixelated;object-fit:conta
 <div id="tools"></div>
 </div>
 <div id="msg"></div>
-<div id="help">A/D move, W/Space jump (jetpack)<br>Left mouse: dig (collects)<br>Right mouse: place selected<br>1-9 / click: pick tool · H hides this<br>Saves automatically</div>
+<div id="help">A/D move, W/Space jump (jetpack)<br>Left mouse: dig (collects)<br>Right mouse: place selected<br>1-9 / click: pick tool · H hides this</div>
 <script>
 const W=400,H=225,cv=document.getElementById('c'),cx=cv.getContext('2d');
 cv.width=W;cv.height=H;
@@ -214,8 +214,8 @@ function ui(){invE.textContent=Object.entries(inv).map(([k,v])=>k+':'+v).join(' 
  if(s&&s.ok()){if(s.u)unlocked[s.u]=1;say(s.say);stage++;drawTools();save()}
  if(msgT>0&&--msgT===0)msgE.style.opacity=0}
 // ---- save ----
-function save(){try{let bin='';for(let i=0;i<g.length;i++)bin+=String.fromCharCode(g[i]);localStorage.setItem('firstrain',JSON.stringify({g:btoa(bin),inv,unlocked,stage,P:{x:P.x,y:P.y}}))}catch(e){}}
-function load(){try{const d=JSON.parse(localStorage.getItem('firstrain'));if(!d)return false;const b=atob(d.g);for(let i=0;i<b.length;i++){g[i]=b.charCodeAt(i);sh[i]=Math.random()*3|0}inv=d.inv;unlocked=d.unlocked;stage=d.stage;P.x=d.P.x;P.y=d.P.y;return true}catch(e){return false}}
+function save(){}
+function load(){return false}
 setInterval(save,15000);
 // ---- start ----
 if(!load()){gen();say('You fell from the sky into a dead desert. There is almost no water left. Dig. Find it. Bring life back.')}
