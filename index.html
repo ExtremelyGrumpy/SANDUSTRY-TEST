@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>First Rain</title>
+<style>
+html,body{margin:0;height:100%;background:#1a1410;color:#f3e6cf;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+#wrap{display:flex;flex-direction:column;height:100%}
+#top{display:flex;gap:16px;align-items:center;padding:6px 12px;background:#251b14;border-bottom:2px solid #3a2a1e;flex-wrap:wrap}
+#top b{color:#ffcf6b}
+#bar{width:160px;height:10px;background:#3a2a1e;display:inline-block;vertical-align:middle}
+#barf{height:100%;width:0;background:linear-gradient(90deg,#6bbf59,#9be070)}
+canvas{flex:1;width:100%;min-height:0;image-rendering:pixelated;object-fit:contain;cursor:crosshair;display:block}
+#tools{display:flex;gap:4px;padding:6px;background:#251b14;border-top:2px solid #3a2a1e;flex-wrap:wrap}
+.t{padding:4px 8px;background:#3a2a1e;border:2px solid #4d3726;color:#f3e6cf;cursor:pointer;font:inherit;font-size:12px}
+.t.on{border-color:#ffcf6b;background:#5a3f28}.t.lock{opacity:.35;cursor:not-allowed}
+.t i{display:inline-block;width:9px;height:9px;margin-right:5px;vertical-align:middle}
+#msg{position:absolute;left:50%;top:60px;transform:translateX(-50%);background:#251b14ee;border:2px solid #ffcf6b;padding:8px 14px;max-width:560px;text-align:center;pointer-events:none;transition:opacity .5s}
+#goal{color:#9be070}
+#help{position:absolute;right:10px;top:46px;background:#251b14dd;padding:8px 10px;font-size:12px;border:1px solid #4d3726;max-width:260px}
+</style></head><body>
+<div id="wrap">
+<div id="top"><b>FIRST RAIN</b><span>Life <span id="bar"><span id="barf" style="display:block"></span></span> <span id="pct">0%</span></span><span id="inv"></span><span id="goal"></span></div>
+<canvas id="c"></canvas>
+<div id="tools"></div>
+</div>
+<div id="msg"></div>
+<div id="help">A/D move, W/Space jump (jetpack)<br>Left mouse: dig (collects)<br>Right mouse: place selected<br>1-9 / click: pick tool · H hides this<br>Saves automatically</div>
+<script>
+const W=400,H=225,cv=document.getElementById('c'),cx=cv.getContext('2d');
+cv.width=W;cv.height=H;
+const img=cx.createImageData(W,H),px=new Uint32Array(img.data.buffer);
+// ---- materials: easy to add ----
+const M={};let MID=0;const MAT=[];
+function mat(name,o){o.name=name;o.id=MID++;M[name]=o.id;MAT.push(o);return o}
+const rgb=(r,g,b)=>(255<<24)|(b<<16)|(g<<8)|r;
+mat('empty',{c:[rgb(36,26,22)],kind:'gas'});
+mat('sand',{c:[rgb(222,186,120),rgb(210,172,104),rgb(230,196,132)],kind:'powder',d:3});
+mat('dirt',{c:[rgb(120,82,52),rgb(108,72,46)],kind:'powder',d:3});
+mat('rock',{c:[rgb(96,86,82),rgb(86,77,74),rgb(104,94,88)],kind:'solid'});
+mat('water',{c:[rgb(70,140,220),rgb(80,150,228)],kind:'liquid',d:2,flow:4});
+mat('salt',{c:[rgb(236,232,224),rgb(222,218,210)],kind:'powder',d:3});
+mat('brine',{c:[rgb(120,160,190)],kind:'liquid',d:2.2,flow:3});
+mat('seed',{c:[rgb(170,120,60)],kind:'powder',d:3});
+mat('grass',{c:[rgb(96,176,72),rgb(110,190,80)],kind:'solid'});
+mat('plant',{c:[rgb(60,140,60),rgb(72,156,64)],kind:'solid'});
+mat('steam',{c:[rgb(200,210,220),rgb(185,195,210)],kind:'gas',d:.5});
+mat('glass',{c:[rgb(170,220,225)],kind:'solid'});
+mat('fire',{c:[rgb(255,140,40),rgb(255,200,60),rgb(240,90,30)],kind:'gas',d:.4});
+mat('ash',{c:[rgb(70,66,64)],kind:'powder',d:3});
+mat('cloud',{c:[rgb(225,230,240),rgb(210,218,232)],kind:'static'});
+// machines (static, with behaviour)
+mat('belt>',{c:[rgb(60,60,70),rgb(230,190,60)],kind:'solid',mach:1});
+mat('belt<',{c:[rgb(60,60,70),rgb(230,190,60)],kind:'solid',mach:1});
+mat('pump',{c:[rgb(60,110,170)],kind:'solid',mach:1});
+mat('furnace',{c:[rgb(170,70,40),rgb(200,90,40)],kind:'solid',mach:1});
+mat('condenser',{c:[rgb(140,170,200)],kind:'solid',mach:1});
+mat('digger',{c:[rgb(190,150,50)],kind:'solid',mach:1});
+mat('collector',{c:[rgb(140,90,170)],kind:'solid',mach:1});
+mat('sprinkler',{c:[rgb(90,200,230)],kind:'solid',mach:1});
+const isA=(id,k)=>MAT[id].kind===k;
+// ---- world ----
+let g=new Uint8Array(W*H),sh=new Uint8Array(W*H),moved=new Uint8Array(W*H),life=new Uint16Array(W*H);
+const I=(x,y)=>y*W+x,inb=(x,y)=>x>=0&&y>=0&&x<W&&y<H;
+const get=(x,y)=>inb(x,y)?g[I(x,y)]:M.rock;
+function set(x,y,m){if(!inb(x,y))return;const i=I(x,y);g[i]=m;sh[i]=Math.random()*3|0;life[i]=0}
+function swap(a,b){const t=g[a];g[a]=g[b];g[b]=t;const s=sh[a];sh[a]=sh[b];sh[b]=s;const l=life[a];life[a]=life[b];life[b]=l;moved[b]=1}
+function gen(){
+ g.fill(0);
+ for(let x=0;x<W;x++){
+  const h=150+Math.sin(x*.03)*10+Math.sin(x*.11)*4+(x>130&&x<200?18:0)-(x>290?8:0);
+  for(let y=0;y<H;y++){
+   if(y>h+30+Math.sin(x*.2)*4) set(x,y,M.rock);
+   else if(y>h) set(x,y,(x>290&&y<h+6)?M.salt:(y>h+12&&Math.random()<.7)?M.dirt:M.sand);
+  }
+ }
+ // buried water pocket and riverbed hint
+ for(let y=195;y<210;y++)for(let x=150;x<185;x++)set(x,y,M.water);
+ for(let y=200;y<212;y++)for(let x=60;x<80;x++)set(x,y,M.water);
+}
+// ---- player ----
+const P={x:40,y:100,vx:0,vy:0,w:3,h:6,fuel:100};
+let inv={sand:0,dirt:0,water:0,salt:0,seed:5,rock:0,glass:0};
+const keys={};
+// ---- tools & unlocks ----
+const TOOLS=[
+ {m:'sand',cost:{sand:1}},{m:'dirt',cost:{dirt:1}},{m:'water',cost:{water:1}},{m:'seed',cost:{seed:1}},
+ {m:'belt>',cost:{rock:2},req:'belts'},{m:'belt<',cost:{rock:2},req:'belts'},
+ {m:'pump',cost:{rock:4,glass:1},req:'pump'},{m:'furnace',cost:{rock:6},req:'furnace'},
+ {m:'collector',cost:{rock:3,glass:1},req:'collector'},{m:'condenser',cost:{glass:3},req:'condenser'},
+ {m:'digger',cost:{rock:8,glass:2},req:'digger'},{m:'sprinkler',cost:{glass:2,rock:2},req:'sprinkler'},
+ {m:'salt',cost:{salt:1}},{m:'rock',cost:{rock:1}},{m:'glass',cost:{glass:1}}
+];
+let unlocked={},sel=0,stage=0;
+const STAGES=[
+ {t:'Dig into the dunes. Find the buried water and collect 40 water.',ok:()=>inv.water>=40,u:'belts',say:'"You were the one who held the clouds..." a voice whispers. Belts unlocked.'},
+ {t:'Plant seeds on dirt next to water. Reach 3% life.',ok:()=>lifePct>=3,u:'furnace',say:'Green returns. Furnace unlocked: it melts sand into glass and boils brine into salt + steam.'},
+ {t:'Make 10 glass (sand onto a furnace).',ok:()=>inv.glass>=10,u:'pump',say:'Pump unlocked: pushes liquid touching its bottom up through its top.'},
+ {t:'Collect 30 salt from the salt flats.',ok:()=>inv.salt>=30,u:'collector',say:'Collector unlocked: anything loose touching it goes to your pack.'},
+ {t:'Reach 10% life.',ok:()=>lifePct>=10,u:'condenser',say:'Condenser unlocked: steam that touches it turns back into water. Steam rising to the sky forms clouds...'},
+ {t:'Form clouds in the sky (let steam rise). Get 60 cloud pixels.',ok:()=>count[M.cloud]>=60,u:'digger',say:'Clouds gather. They remember you. Digger unlocked.'},
+ {t:'Reach 20% life.',ok:()=>lifePct>=20,u:'sprinkler',say:'Sprinkler unlocked: spends your stored water to rain on what\'s below.'},
+ {t:'Reach 40% life to bring the rain home.',ok:()=>lifePct>=40,u:null,say:'The truth: you took the rain because you could. Now you gave it back. The sky opens. You may go home. (Keep playing!)'}
+];
+const cost=t=>t.cost;
+function canPay(t){for(const k in t.cost)if((inv[k]||0)<t.cost[k])return false;return true}
+function pay(t){for(const k in t.cost)inv[k]-=t.cost[k]}
+const tb=document.getElementById('tools');
+function css(c){return `rgb(${c&255},${c>>8&255},${c>>16&255})`}
+function drawTools(){tb.innerHTML='';TOOLS.forEach((t,i)=>{const b=document.createElement('button');const lock=t.req&&!unlocked[t.req];b.className='t'+(i===sel?' on':'')+(lock?' lock':'');
+ b.innerHTML=`<i style="background:${css(MAT[M[t.m]].c[MAT[M[t.m]].c.length-1])}"></i>${i<9?(i+1)+' ':''}${t.m}${lock?' 🔒':''} <small>${Object.entries(t.cost).map(([k,v])=>v+k).join(' ')}</small>`.replace(' 🔒',' [locked]');
+ b.onclick=()=>{if(!lock){sel=i;drawTools()}};tb.appendChild(b)})}
+const msgE=document.getElementById('msg');let msgT=0;
+function say(s){msgE.textContent=s;msgE.style.opacity=1;msgT=420}
+// ---- simulation ----
+let tick=0,count=new Uint32Array(64),lifePct=0;
+function near(x,y,m){for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if((dx||dy)&&get(x+dx,y+dy)===m)return [x+dx,y+dy];return null}
+function tryMove(x,y,nx,ny){if(!inb(nx,ny))return false;const a=I(x,y),b=I(nx,ny),m=g[a],o=g[b];if(moved[b])return false;
+ if(o===M.empty){swap(a,b);return true}const od=MAT[o];
+ if(!od.mach&&(od.kind==='liquid'||(od.kind==='gas'))&&(od.d||0)<(MAT[m].d||0)){swap(a,b);return true}return false}
+function step(){
+ tick++;moved.fill(0);
+ const dir=tick&1;
+ for(let y=H-1;y>=0;y--){for(let k=0;k<W;k++){const x=dir?k:W-1-k;const i=I(x,y);if(moved[i])continue;const m=g[i];if(!m)continue;const T=MAT[m];
+  // chemistry
+  if(m===M.water){const s=near(x,y,M.salt);if(s&&Math.random()<.05){set(s[0],s[1],M.empty);set(x,y,M.brine);continue}
+   const f=near(x,y,M.fire);if(f){set(x,y,M.steam);continue}}
+  if(m===M.fire){life[i]++;const p=near(x,y,M.plant)||near(x,y,M.grass);if(p&&Math.random()<.3)set(p[0],p[1],M.fire);if(life[i]>20+Math.random()*30){set(x,y,Math.random()<.2?M.ash:M.empty);continue}}
+  if(m===M.steam){life[i]++;if(y<25&&Math.random()<.02){set(x,y,M.cloud);continue}if(life[i]>900&&Math.random()<.01){set(x,y,M.water);continue}}
+  if(m===M.cloud){if(Math.random()<.0015&&get(x,y+1)===M.empty)set(x,y+1,M.water);if(Math.random()<.0002){set(x,y,M.empty);continue}
+   if(Math.random()<.05){const nx=x+(Math.random()<.5?-1:1);if(get(nx,y)===M.empty)swap(i,I(nx,y))}continue}
+  if(m===M.seed){const bel=get(x,y+1);if((bel===M.dirt||bel===M.grass)&&(near(x,y,M.water)||near(x,y+1,M.water)||near(x,y+2,M.water)||near(x,y,M.brine)===null&&wetBelow(x,y))){
+    if(Math.random()<.02){set(x,y,M.plant);life[I(x,y)]=6+Math.random()*12|0;set(x,y+1,M.grass);continue}}}
+  if(m===M.plant){ if(near(x,y,M.salt)||near(x,y,M.brine)){if(Math.random()<.02)set(x,y,M.ash);continue}
+   const L=life[i];if(L>0&&tick%20===0&&Math.random()<.3){const nx=x+(Math.random()*3|0)-1;if(get(nx,y-1)===M.empty){set(nx,y-1,M.plant);life[I(nx,y-1)]=L-1;life[i]=0}}
+   if(Math.random()<.0004&&get(x+1,y)===M.empty)set(x+1,y,M.seed);continue}
+  if(m===M.grass){if(near(x,y,M.salt)||near(x,y,M.brine)){if(Math.random()<.01)set(x,y,M.dirt);continue}
+   if(tick%10===0&&Math.random()<.08&&(wetBelow(x,y)||near(x,y,M.water))){const dx=Math.random()<.5?-1:1;for(const dy of[-1,0,1]){if(get(x+dx,y+dy)===M.dirt&&get(x+dx,y+dy-1)===M.empty){set(x+dx,y+dy,M.grass);break}}}
+   const w=near(x,y,M.water);if(w&&Math.random()<.002)set(w[0],w[1],M.empty);
+   if(Math.random()<.0003&&get(x,y-1)===M.empty)set(x,y-1,M.seed);continue}
+  // machines
+  if(T.mach){machine(x,y,m);continue}
+  // movement
+  if(T.kind==='powder'){if(tryMove(x,y,x,y+1))continue;const d=Math.random()<.5?-1:1;if(tryMove(x,y,x+d,y+1))continue;tryMove(x,y,x-d,y+1);continue}
+  if(T.kind==='liquid'){if(tryMove(x,y,x,y+1))continue;const d=Math.random()<.5?-1:1;if(tryMove(x,y,x+d,y+1)||tryMove(x,y,x-d,y+1))continue;
+   let cx2=x;for(let s=0;s<T.flow;s++){const nx=cx2+d;if(get(nx,y)===M.empty){swap(I(cx2,y),I(nx,y));cx2=nx}else break}continue}
+  if(T.kind==='gas'&&m!==M.empty){const d=(Math.random()*3|0)-1;const ny=y-1;if(inb(x+d,ny)&&g[I(x+d,ny)]===M.empty){swap(i,I(x+d,ny));continue}const s=Math.random()<.5?-1:1;if(get(x+s,y)===M.empty)swap(i,I(x+s,y))}
+ }}
+ if(tick%30===0){count.fill(0);for(let i=0;i<W*H;i++)count[g[i]]++;lifePct=Math.min(100,(count[M.grass]+count[M.plant]*.5)/(W*1.2)*100)}
+}
+function wetBelow(x,y){for(let d=1;d<12;d++){const m=get(x,y+d);if(m===M.water)return true;if(m===M.rock)return false}return false}
+function machine(x,y,m){
+ if(m===M['belt>']||m===M['belt<']){if(tick%3)return;const d=m===M['belt>']?1:-1;const a=get(x,y-1);if(a&&!MAT[a].mach&&MAT[a].kind!=='solid'&&MAT[a].kind!=='static'){const t=get(x+d,y-1);if(t===M.empty){swap(I(x,y-1),I(x+d,y-1))}else if(get(x+d,y-2)===M.empty&&inb(x,y-1)){swap(I(x,y-1),I(x+d,y-2))}}return}
+ if(m===M.pump){const b=get(x,y+1);if((MAT[b].kind==='liquid')&&get(x,y-1)===M.empty){set(x,y-1,b);set(x,y+1,M.empty)}return}
+ if(m===M.furnace){if(Math.random()<.1&&get(x,y-1)===M.empty)set(x,y-1,M.fire);
+  for(const[dx,dy]of[[0,-1],[1,0],[-1,0]]){const o=get(x+dx,y+dy);if(Math.random()>.08)continue;
+   if(o===M.sand)set(x+dx,y+dy,M.glass);else if(o===M.brine){set(x+dx,y+dy,M.steam);const s=[[x+dx,y+dy-1]];if(get(x+dx+dx||x+1,y-1)===M.empty)set(x+dx+dx||x+1,y-1,M.salt);}
+   else if(o===M.water)set(x+dx,y+dy,M.steam);else if(o===M.dirt&&Math.random()<.2)set(x+dx,y+dy,M.rock)}return}
+ if(m===M.condenser){for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(get(x+dx,y+dy)===M.steam&&Math.random()<.2)set(x+dx,y+dy,M.water)}return}
+ if(m===M.digger){if(tick%12)return;const b=get(x,y+1);if(b&&b!==M.empty&&!MAT[b].mach&&b!==M.cloud){addInv(b);set(x,y+1,M.empty);// move digger down
+   set(x,y,M.empty);set(x,y+1,M.digger)}else if(b===M.empty){set(x,y,M.empty);set(x,y+1,M.digger)}return}
+ if(m===M.collector){for(const[dx,dy]of[[0,-1],[1,0],[-1,0],[0,1]]){const o=get(x+dx,y+dy);if(o&&!MAT[o].mach&&(MAT[o].kind==='powder'||MAT[o].kind==='liquid')){addInv(o);set(x+dx,y+dy,M.empty)}}return}
+ if(m===M.sprinkler){if(tick%6===0&&inv.water>0&&get(x,y+1)===M.empty){inv.water--;set(x,y+1,M.water)}return}
+}
+function addInv(m){const n=MAT[m].name;const map={grass:'dirt',plant:'seed',brine:'water',ash:'dirt',steam:null,fire:null};const k=n in map?map[n]:n;if(k){if(!(k in inv))inv[k]=0;inv[k]++}}
+// ---- player physics ----
+const solidAt=(x,y)=>{const m=get(x|0,y|0);const k=MAT[m].kind;return k==='solid'||k==='powder'||(m===M.rock)};
+function boxHit(x,y){for(let dy=0;dy<P.h;dy++)for(let dx=0;dx<P.w;dx++)if(solidAt(x+dx,y+dy))return true;return false}
+function updP(){
+ const ax=(keys.a||keys.arrowleft?-1:0)+(keys.d||keys.arrowright?1:0);P.vx=ax*.9;
+ const grounded=boxHit(P.x,P.y+1);
+ if(grounded)P.fuel=Math.min(100,P.fuel+2);
+ if((keys.w||keys[' ']||keys.arrowup)&&P.fuel>0){P.vy=Math.max(P.vy-.25,-1.6);P.fuel-=.8}
+ P.vy=Math.min(P.vy+.12,3);
+ // x with step-up
+ let nx=P.x+P.vx;if(boxHit(nx,P.y)){if(!boxHit(nx,P.y-1))P.y-=1;else if(!boxHit(nx,P.y-2))P.y-=2;else nx=P.x}P.x=Math.max(0,Math.min(W-P.w,nx));
+ let ny=P.y+P.vy;if(boxHit(P.x,ny)){const s=Math.sign(P.vy);while(!boxHit(P.x,P.y+s))P.y+=s;P.vy=0}else P.y=ny;
+ if(P.y<0){P.y=0;P.vy=0}if(P.y>H-P.h){P.y=H-P.h}
+}
+// ---- input ----
+let mouse={x:0,y:0,l:0,r:0};
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointermove',e=>{const r=cv.getBoundingClientRect();const s=Math.min(r.width/W,r.height/H);const ox=(r.width-W*s)/2,oy=(r.height-H*s)/2;mouse.x=(e.clientX-r.left-ox)/s|0;mouse.y=(e.clientY-r.top-oy)/s|0});
+cv.addEventListener('pointerdown',e=>{cv.dispatchEvent(new PointerEvent('pointermove',e));if(e.button===2)mouse.r=1;else mouse.l=1});
+addEventListener('pointerup',()=>{mouse.l=mouse.r=0});
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=1;if(k>='1'&&k<='9'){const t=TOOLS[+k-1];if(t&&!(t.req&&!unlocked[t.req])){sel=+k-1;drawTools()}}if(k==='h'){const h=document.getElementById('help');h.style.display=h.style.display==='none'?'':'none'}if([' ','arrowup','arrowdown'].includes(k))e.preventDefault()});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=0});
+const REACH=40;
+function tools(){
+ const dx=mouse.x-(P.x+1),dy=mouse.y-(P.y+3);if(dx*dx+dy*dy>REACH*REACH)return;
+ if(mouse.l){for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){const x=mouse.x+ox,y=mouse.y+oy,m=get(x,y);if(inb(x,y)&&m&&m!==M.cloud){if(MAT[m].mach){const t=TOOLS.find(t=>t.m===MAT[m].name);for(const k in t.cost)inv[k]+=t.cost[k]}else addInv(m);set(x,y,M.empty)}}}
+ if(mouse.r){const t=TOOLS[sel];const mach=MAT[M[t.m]].mach;const r=mach?0:1;for(let oy=-r;oy<=r;oy++)for(let ox=-r;ox<=r;ox++){const x=mouse.x+ox,y=mouse.y+oy;if(inb(x,y)&&get(x,y)===M.empty&&canPay(t)){pay(t);set(x,y,M[t.m])}if(mach)mouse.r=0}}
+}
+// ---- render ----
+function render(){
+ for(let i=0;i<W*H;i++){const m=g[i],c=MAT[m].c;let col=c[sh[i]%c.length];
+  if(m===M.empty){const y=i/W|0;const t=Math.min(1,lifePct/40);col=rgb(36+y*.2+t*20|0,26+t*40+y*.1|0,22+t*60+y*.1|0)}
+  else if(m===M['belt>']||m===M['belt<']){col=c[((i%W)+(m===M['belt>']?-1:1)*(tick>>2))&3?0:1]}
+  else if(m===M.fire)col=c[(Math.random()*3)|0];
+  px[i]=col}
+ // player
+ const pc=[rgb(255,210,110),rgb(240,240,255),rgb(120,90,200)];
+ for(let dy=0;dy<P.h;dy++)for(let dx=0;dx<P.w;dx++){const x=P.x+dx|0,y=P.y+dy|0;if(inb(x,y))px[I(x,y)]=dy<2?pc[0]:dy<4?pc[1]:pc[2]}
+ // cursor
+ const dx=mouse.x-(P.x+1),dy=mouse.y-(P.y+3),ok=dx*dx+dy*dy<=REACH*REACH;
+ for(const[ox,oy]of[[-2,0],[2,0],[0,-2],[0,2]]){const x=mouse.x+ox,y=mouse.y+oy;if(inb(x,y))px[I(x,y)]=ok?rgb(255,207,107):rgb(200,60,60)}
+ cx.putImageData(img,0,0);
+ // fuel
+ cx.fillStyle='#000a';cx.fillRect(P.x-1,P.y-3,5,1);cx.fillStyle='#ffcf6b';cx.fillRect(P.x-1,P.y-3,5*P.fuel/100,1);
+}
+function fit(){const r=cv.parentElement.getBoundingClientRect();}
+// ---- UI ----
+const invE=document.getElementById('inv'),goalE=document.getElementById('goal'),pctE=document.getElementById('pct'),barF=document.getElementById('barf');
+function ui(){invE.textContent=Object.entries(inv).map(([k,v])=>k+':'+v).join('  ');pctE.textContent=lifePct.toFixed(1)+'%';barF.style.width=Math.min(100,lifePct/40*100)+'%';
+ const s=STAGES[stage];goalE.textContent=s?'Goal: '+s.t:'Restored. Free play.';
+ if(s&&s.ok()){if(s.u)unlocked[s.u]=1;say(s.say);stage++;drawTools();save()}
+ if(msgT>0&&--msgT===0)msgE.style.opacity=0}
+// ---- save ----
+function save(){try{let bin='';for(let i=0;i<g.length;i++)bin+=String.fromCharCode(g[i]);localStorage.setItem('firstrain',JSON.stringify({g:btoa(bin),inv,unlocked,stage,P:{x:P.x,y:P.y}}))}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem('firstrain'));if(!d)return false;const b=atob(d.g);for(let i=0;i<b.length;i++){g[i]=b.charCodeAt(i);sh[i]=Math.random()*3|0}inv=d.inv;unlocked=d.unlocked;stage=d.stage;P.x=d.P.x;P.y=d.P.y;return true}catch(e){return false}}
+setInterval(save,15000);
+// ---- start ----
+if(!load()){gen();say('You fell from the sky into a dead desert. There is almost no water left. Dig. Find it. Bring life back.')}
+drawTools();
+window.__game={M,inv,get g(){return g},P,step,stats:()=>({lifePct,stage,inv})};
+function loop(){updP();tools();step();render();ui();requestAnimationFrame(loop)}
+loop();
+</script></body></html>
